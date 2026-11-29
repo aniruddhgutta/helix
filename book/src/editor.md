@@ -71,6 +71,7 @@
 | `rainbow-brackets` | Whether to render rainbow colors for matching brackets. Requires tree-sitter `rainbows.scm` queries for the language. | `false` |
 | `kitty-keyboard-protocol` | Whether to enable Kitty Keyboard Protocol. Can be `enabled`, `disabled` or `auto` | `"auto"` |
 | `welcome-screen` | Whether to enable the welcome screen | `true` |
+| `undofile` | Whether to save undo history to disk and restore it when a file is reopened (see `:history-reload`, `:delete-undofile`) | `false` |
 
 [^3]: In most cases, you also need to enable the `auto-format` setting under `languages.toml`. You can find the reasoning [here](https://github.com/helix-editor/helix/discussions/9043#discussioncomment-7811497).
 
@@ -343,20 +344,15 @@ re-opening the float.
 
 ### Mouse
 
-The floating window's border is a plain solid line by default. When
-`[editor.gradient-borders]` is enabled it is drawn as a gradient border instead
-(using its colors, direction and thickness), exactly like the pickers.
-
 The floating window can be moved and resized with the mouse: drag the top
 border to move it, any other border (or a corner) to resize it. The geometry
-is remembered across sessions in `explorer-float.toml` in Helix's state
+is remembered across sessions in `explorer-float.toml` in Helix's cache
 directory (the config file itself is never rewritten), and takes precedence
 over `floating-width`, `floating-height`, `floating-x` and `floating-y` until
 you run `:explorer-float-reset`.
 
 The separator between a pinned panel and the editor can be dragged to resize
-the panel. Dividers between editor splits can be dragged too. Notifications
-are drawn in the area not covered by the pinned panel.
+the panel.
 
 With mouse support enabled (`[editor]` `mouse = true`, the default), left click
 selects and acts on the row under the pointer — a folder expands/collapses, a
