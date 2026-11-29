@@ -272,6 +272,7 @@ children are read from disk on first expansion only.
 |`auto-reveal` | Select the current buffer's file when the panel opens | `false` |
 |`show-hidden` | Show dotfiles (hidden files) | `false` |
 |`directories-first` | Sort directories before files in directory listings | `true` |
+|`icons` | Draw file and folder icons. Needs a [Nerd Font](https://www.nerdfonts.com/) in the terminal | `true` |
 
 Example:
 

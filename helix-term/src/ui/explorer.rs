@@ -35,7 +35,7 @@ use helix_view::{
         FILTER_SCAN_LIMIT,
     },
     graphics::Rect,
-    Editor,
+    icons, Editor,
 };
 use tui::buffer::Buffer as Surface;
 use tui::text::Span;
@@ -1716,6 +1716,8 @@ impl Component for Explorer {
         }
         self.clamp_cursor();
 
+        let show_icons = cx.editor.config().explorer.icons;
+
         for (i, entry) in self
             .tree
             .visible()
@@ -1739,8 +1741,23 @@ impl Component for Explorer {
             let mut spans: Vec<Span> = Vec::with_capacity(3);
             spans.push(Span::styled(self.prefix(entry), virtual_style));
             if entry.is_dir {
+                if show_icons {
+                    let glyph = if entry.is_empty {
+                        icons::DIR_EMPTY
+                    } else if entry.expanded {
+                        icons::DIR_OPEN
+                    } else {
+                        icons::DIR
+                    };
+                    spans.push(Span::styled(format!("{glyph} "), dir_style));
+                }
                 spans.push(Span::styled(entry.name.clone(), dir_style));
             } else {
+                if show_icons {
+                    let icon = icons::file(&entry.path);
+                    let style = icon.color.map_or(text_style, |c| text_style.fg(c));
+                    spans.push(Span::styled(format!("{} ", icon.glyph), style));
+                }
                 spans.push(Span::styled(entry.name.clone(), text_style));
             }
 

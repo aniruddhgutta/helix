@@ -56,6 +56,8 @@ pub struct ExplorerConfig {
     pub show_hidden: bool,
     /// Sort directories before files. Defaults to `true`.
     pub directories_first: bool,
+    /// Draw file type icons (Nerd Font glyphs). Defaults to `true`.
+    pub icons: bool,
 }
 
 impl Default for ExplorerConfig {
@@ -70,6 +72,7 @@ impl Default for ExplorerConfig {
             auto_reveal: false,
             show_hidden: false,
             directories_first: true,
+            icons: true,
         }
     }
 }

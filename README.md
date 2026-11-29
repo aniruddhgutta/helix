@@ -44,9 +44,9 @@ changed.
 | Persistent undo | Undo history survives closing the file (`undofile = true`) | [#9154](https://github.com/helix-editor/helix/pull/9154), via [antonme/helix](https://github.com/antonme/helix) |
 
 The explorer is the only part that needed porting. The original fork depends on
-its own icons, gradient borders, command-line popup, split-divider dragging and
-notifications, so those were left out. The explorer has no file icons and uses a
-plain border.
+its own command-line popup, gradient borders, split-divider dragging and
+notifications, so those were left out. Its configurable icon system is replaced
+by a small built-in table of Nerd Font icons (`icons = false` turns them off).
 
 ## Config
 
@@ -59,6 +59,7 @@ side = "left"          # left | right | floating
 width = 30
 auto-reveal = false
 show-hidden = false
+icons = true           # Nerd Font glyphs
 ```
 
 All explorer options, keys and commands are documented in
