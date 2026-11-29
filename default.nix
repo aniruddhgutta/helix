@@ -1,35 +1,15 @@
-# Helix flake package
-#
-# `grammarOverlays` can be used to override the normal helix `languages.toml`
-# grammars with those from nixpkgs if that behavior is desired using the
-# following snippet as an argument to the `.override` of this package. There is
-# one extra setting, and that is the `passthru.SHARED_LIB` for the tree-sitter
-# grammar. If the tree-sitter parser is built and is not in the file `parser`,
-# then this can be set to the required path in the root of the package. Being
-# that it is a `passthru` variable, it will not require a rebuild of the
-# overridden package should that path change.
-#
-# Note: This may cause incompatibility overriding all of the grammars like this.
-#       Be sure that the nixpkgs grammar works with the version of helix being
-#       built here!
-#
-# ```nix
-# grammarOverlays = [
-#   (final: prev:
-#   builtins.mapAttrs (k: v:
-#       pkgs.tree-sitter-grammars."tree-sitter-${k}" or v
-#   ) prev)
-# ];
-# ```
 {
   lib,
   rustPlatform,
   callPackage,
   runCommand,
+  symlinkJoin,
+  makeBinaryWrapper,
   installShellFiles,
   git,
   formats,
   gitRev ? null,
+  version ? "2026-11-29",
   grammarOverlays ? [ ],
   includeGrammarIf ? _: true,
 }:
@@ -46,8 +26,6 @@ let
       ./screenshot.png
       ./book
       ./docs
-      ./runtime
-      ./flake.lock
       ./languages.toml
       (fs.fileFilter (file: lib.strings.hasInfix ".git" file.name) ./.)
       (fs.fileFilter (file: file.hasExt "svg") ./.)
@@ -66,91 +44,97 @@ let
     }
   );
 
-  # Next we actually need to build the grammars and the runtime directory
-  # that they reside in. It is built by calling the derivation in the
-  # grammars.nix file, then taking the runtime directory in the git repo
-  # and hooking symlinks up to it.
   grammars = callPackage ./grammars.nix { inherit grammarOverlays includeGrammarIf; };
+
+  # Layout follows nixpkgs: `helix-unwrapped` is its own package, `helix-runtime`
+  # holds the grammars and queries, and `helix` wraps `hx` with HELIX_RUNTIME.
   runtimeDir = runCommand "helix-runtime" { } ''
-    mkdir -vp $out
-    ln -vs -t $out ${./runtime}/*
-    rm -vf $out/grammars
-    ln -vs ${grammars} $out/grammars
+    mkdir -p $out
+    ln -s ${grammars} $out/grammars
+    cp -r --no-preserve=mode ${helix-unwrapped.src}/runtime/queries $out
   '';
 
-  # Creates an 'unwrapped' helix without references to the grammars
-  helix-unwrapped = rustPlatform.buildRustPackage (self: {
-    pname = "helix-unwrapped";
-    version = wsTOML.workspace.package.version;
-    src = fs.toSource {
-      root = ./.;
-      fileset = src;
-    };
+  helix-unwrapped = rustPlatform.buildRustPackage (
+    finalAttrs:
+    let
+      # Everything in runtime/ that is not grammars or queries (themes, tutor, ...)
+      defaultRuntimeDir = runCommand "helix-default-runtime" { } ''
+        cp -r --no-preserve=mode ${finalAttrs.src}/runtime $out
+        rm -rf $out/grammars $out/queries
+      '';
+    in
+    {
+      pname = "helix-unwrapped";
+      inherit version;
+      src = fs.toSource {
+        root = ./.;
+        fileset = src;
+      };
 
-    cargoLock = {
-      lockFile = ./Cargo.lock;
-      # This is not allowed in nixpkgs but is very convenient here: it allows us to
-      # avoid specifying `outputHashes` here for any git dependencies we might take
-      # on temporarily.
-      allowBuiltinFetchGit = true;
-    };
+      HELIX_DEFAULT_RUNTIME = defaultRuntimeDir;
 
-    postPatch = ''
-      cp -v ${languages_min} languages.toml
-    '';
+      cargoLock = {
+        lockFile = ./Cargo.lock;
+        # This is not allowed in nixpkgs but is very convenient here: it allows us to
+        # avoid specifying `outputHashes` here for any git dependencies we might take
+        # on temporarily.
+        allowBuiltinFetchGit = true;
+      };
 
-    nativeBuildInputs = [
-      installShellFiles
-      git
-    ];
+      postPatch = ''
+        cp -v ${languages_min} languages.toml
+      '';
 
-    buildType = "release";
+      nativeBuildInputs = [
+        installShellFiles
+        git
+      ];
 
-    # Helix attempts to reach out to the network and get the grammars. Nix doesn't allow this.
-    HELIX_DISABLE_AUTO_GRAMMAR_BUILD = "1";
-    # So Helix knows what rev it is.
-    HELIX_NIX_BUILD_REV = gitRev;
+      buildType = "release";
 
-    doCheck = false;
-    strictDeps = true;
+      # Helix attempts to reach out to the network and get the grammars. Nix doesn't allow this.
+      HELIX_DISABLE_AUTO_GRAMMAR_BUILD = "1";
+      # So Helix knows what rev it is.
+      HELIX_NIX_BUILD_REV = gitRev;
 
-    # Get all the application stuff in the output directory.
-    postInstall = ''
-      mkdir -p $out/lib
-      installShellCompletion ${./contrib/completion}/hx.{bash,fish,zsh}
-      mkdir -p $out/share/{applications,icons/hicolor/{256x256,scalable}/apps}
-      cp ${./contrib/Helix.desktop} $out/share/applications/Helix.desktop
-      cp ${./logo.svg} $out/share/icons/hicolor/scalable/apps/helix.svg
-      cp ${./contrib/helix.png} $out/share/icons/hicolor/256x256/apps/helix.png
-    '';
+      doCheck = false;
+      strictDeps = true;
 
-    meta = {
-      inherit (wsTOML.workspace.package) homepage;
-      inherit (cargoTOML.package) description;
-      mainProgram = cargoTOML.package.default-run;
-      license = lib.licenses.mpl20;
-    };
-  });
+      # Get all the application stuff in the output directory.
+      postInstall = ''
+        mkdir -p $out/lib
+        installShellCompletion ${./contrib/completion}/hx.{bash,fish,zsh}
+        mkdir -p $out/share/{applications,icons/hicolor/{256x256,scalable}/apps}
+        cp ${./contrib/Helix.desktop} $out/share/applications/Helix.desktop
+        cp ${./logo.svg} $out/share/icons/hicolor/scalable/apps/helix.svg
+        cp ${./contrib/helix.png} $out/share/icons/hicolor/256x256/apps/helix.png
+      '';
+
+      meta = {
+        inherit (wsTOML.workspace.package) homepage;
+        inherit (cargoTOML.package) description;
+        mainProgram = cargoTOML.package.default-run;
+        license = lib.licenses.mpl20;
+      };
+    }
+  );
 in
-# Helix falls back to the `runtime` directory next to its executable, so put the
-# runtime there instead of setting `HELIX_RUNTIME`, which would override the
-# user's own and leak into child processes.
-runCommand "helix-${helix-unwrapped.version}"
-  {
-    inherit (helix-unwrapped) version meta;
+symlinkJoin {
+  pname = "helix";
+  inherit version;
 
-    passthru = {
-      unwrapped = helix-unwrapped;
-      inherit runtimeDir grammars;
-    };
-  }
-  ''
-    cp -r ${helix-unwrapped} $out
-    chmod -R u+w $out
-    mkdir -p $out/libexec/helix
-    ln -s ${runtimeDir} $out/libexec/helix/runtime
-    for f in $out/bin/*; do
-      mv "$f" $out/libexec/helix/
-      ln -s "../libexec/helix/$(basename "$f")" "$f"
-    done
-  ''
+  paths = [ helix-unwrapped ];
+  nativeBuildInputs = [ makeBinaryWrapper ];
+
+  postBuild = ''
+    wrapProgram $out/bin/hx --set HELIX_RUNTIME "${runtimeDir}"
+  '';
+
+  passthru = {
+    unwrapped = helix-unwrapped;
+    runtime = runtimeDir;
+    inherit grammars;
+  };
+
+  inherit (helix-unwrapped) meta;
+}

@@ -83,10 +83,10 @@ let
   sharedLibExtension = stdenv.hostPlatform.extensions.sharedLibrary;
   grammarLinks = lib.mapAttrsToList (
     name: artifact:
-    "ln -s ${artifact}/${artifact.passthru.SHARED_LIB or "parser"} $out/${name}${sharedLibExtension}"
+    "cp ${artifact}/${artifact.passthru.SHARED_LIB or "parser"} $out/${name}${sharedLibExtension}"
   ) linkedGrammars;
 in
-runCommand "consolidated-helix-grammars"
+runCommand "helix-grammars"
   {
     passthru.names = builtins.attrNames linkedGrammars;
   }
