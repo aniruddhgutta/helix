@@ -70,6 +70,8 @@ type Terminal = tui::terminal::Terminal<TerminalBackend>;
 pub struct Application {
     compositor: Compositor,
     terminal: Terminal,
+    /// Pointer shape last sent to the terminal.
+    pointer_shape: helix_view::editor::PointerShape,
     pub editor: Editor,
 
     config: Arc<ArcSwap<Config>>,
@@ -131,6 +133,10 @@ impl Application {
             handlers,
             workspace_trust,
         );
+
+        // The floating explorer reopens where it was left last time.
+        editor.explorer_panel.floating_geometry = helix_view::explorer::load_floating_geometry();
+
         Self::load_configured_theme(&mut editor, &config.load(), &mut terminal, theme_mode);
 
         let keys = Box::new(Map::new(Arc::clone(&config), |config: &Config| {
@@ -247,6 +253,7 @@ impl Application {
         let app = Self {
             compositor,
             terminal,
+            pointer_shape: helix_view::editor::PointerShape::Default,
             editor,
             config,
             signals,
@@ -766,11 +773,34 @@ impl Application {
             }) => false,
             #[cfg(not(windows))]
             event if event.is_escape() => false,
-            event => self.compositor.handle_event(&event.into(), &mut cx),
+            event => {
+                let event: helix_view::input::Event = event.into();
+                if matches!(event, helix_view::input::Event::Mouse(_)) {
+                    // Components over a resize handle ask for another shape.
+                    cx.editor.pointer_shape = helix_view::editor::PointerShape::Default;
+                }
+                self.compositor.handle_event(&event, &mut cx)
+            }
         };
+
+        self.sync_pointer_shape();
 
         if should_redraw && !self.editor.should_close() {
             self.render().await;
+        }
+    }
+
+    /// Tells the terminal about the pointer shape the last mouse event asked
+    /// for, once per change.
+    fn sync_pointer_shape(&mut self) {
+        let shape = self.editor.pointer_shape;
+        if shape == self.pointer_shape {
+            return;
+        }
+        self.pointer_shape = shape;
+        let backend = self.terminal.backend_mut();
+        if backend.set_pointer_shape(shape.name()).is_ok() {
+            let _ = backend.flush();
         }
     }
 

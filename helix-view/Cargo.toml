@@ -55,6 +55,7 @@ toml.workspace = true
 log = "~0.4"
 
 parking_lot.workspace = true
+ignore = "0.4"
 thiserror.workspace = true
 
 kstring = "2.0"

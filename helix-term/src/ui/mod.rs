@@ -1,6 +1,8 @@
 mod completion;
+mod confirm_box;
 mod document;
 pub(crate) mod editor;
+pub mod explorer;
 mod info;
 pub mod lsp;
 mod markdown;
@@ -19,6 +21,7 @@ use crate::compositor::Compositor;
 use crate::filter_picker_entry;
 use crate::job::{self, Callback};
 pub use completion::Completion;
+pub use confirm_box::ConfirmBox;
 pub use editor::EditorView;
 use helix_stdx::rope;
 use helix_view::theme::Style;
