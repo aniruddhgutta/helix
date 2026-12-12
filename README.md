@@ -109,6 +109,15 @@ Expect conflicts in `helix-term/src/commands/typed.rs`,
 `helix-core/src/history.rs`, as these are the files the features share with
 upstream. After a rebase, regenerate the command docs with `cargo xtask docgen`.
 
+Grammars are built the way nixpkgs builds them: `grammars.json` pins every grammar
+source by hash and `grammars.nix` overlays nixpkgs' `tree-sitter-grammars` with it,
+so evaluating the flake never fetches anything. `generate_grammars.py` is nixpkgs'
+own script. After changing `languages.toml` (a rebase, a grammar bump), refresh it:
+
+```sh
+nix shell nixpkgs#python3 nixpkgs#nurl -c python3 generate_grammars.py languages.toml -o grammars.json
+```
+
 # Features
 
 - Vim-like modal editing

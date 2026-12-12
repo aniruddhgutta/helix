@@ -1,0 +1,386 @@
+diff --git a/README.md b/README.md
+index 6a2d4166..c44ae588 100644
+--- a/README.md
++++ b/README.md
+@@ -109,6 +109,15 @@ ## Staying in sync with upstream
+ `helix-core/src/history.rs`, as these are the files the features share with
+ upstream. After a rebase, regenerate the command docs with `cargo xtask docgen`.
+ 
++Grammars are built the way nixpkgs builds them: `grammars.json` pins every grammar
++source by hash and `grammars.nix` overlays nixpkgs' `tree-sitter-grammars` with it,
++so evaluating the flake never fetches anything. `generate_grammars.py` is nixpkgs'
++own script. After changing `languages.toml` (a rebase, a grammar bump), refresh it:
++
++```sh
++nix shell nixpkgs#python3 nixpkgs#nurl -c python3 generate_grammars.py languages.toml -o grammars.json
++```
++
+ # Features
+ 
+ - Vim-like modal editing
+diff --git a/generate_grammars.py b/generate_grammars.py
+new file mode 100755
+index 00000000..2e5b55ea
+--- /dev/null
++++ b/generate_grammars.py
+@@ -0,0 +1,155 @@
++#!/usr/bin/env nix-shell
++#! nix-shell -i python3 -p python3 nurl
++"""
++Generate grammar information for Helix editor by parsing languages.toml
++and fetching source information using nurl in parallel.
++"""
++
++import argparse
++import asyncio
++import json
++import os
++import sys
++import tomllib
++from dataclasses import dataclass
++from pathlib import Path
++from typing import Any
++
++
++@dataclass
++class Grammar:
++    name: str
++    git_url: str
++    rev: str
++    subpath: str | None = None
++
++
++async def run_nurl(url: str, rev: str, semaphore: asyncio.Semaphore) -> dict[str, Any]:
++    """Run nurl command for a single grammar and return parsed JSON output."""
++    async with semaphore:
++        proc = await asyncio.create_subprocess_exec(
++            "nurl",
++            url,
++            rev,
++            "--json",
++            stdout=asyncio.subprocess.PIPE,
++            stderr=asyncio.subprocess.PIPE,
++        )
++        stdout, stderr = await proc.communicate()
++
++        if proc.returncode != 0:
++            raise RuntimeError(f"nurl failed for {url}@{rev}: {stderr.decode()}")
++
++        return json.loads(stdout.decode())
++
++
++def parse_languages_toml(toml_path: Path) -> list[Grammar]:
++    """Parse languages.toml and extract grammar information."""
++    with open(toml_path, "rb") as f:
++        config = tomllib.load(f)
++
++    grammars = []
++    for grammar in config.get("grammar", []):
++        if "source" not in grammar:
++            continue
++
++        source = grammar["source"]
++        if "git" not in source or "rev" not in source:
++            continue
++
++        grammars.append(
++            Grammar(
++                name=grammar["name"].replace("_", "-"),
++                git_url=source["git"],
++                rev=source["rev"],
++                subpath=source.get("subpath"),
++            )
++        )
++
++    return grammars
++
++
++async def fetch_all_grammars(
++    grammars: list[Grammar], max_parallel: int
++) -> dict[str, Any]:
++    """Fetch nurl information for all grammars in parallel."""
++    semaphore = asyncio.Semaphore(max_parallel)
++    results = {}
++    total = len(grammars)
++    completed = 0
++
++    tasks = []
++    for grammar in grammars:
++        task = run_nurl(grammar.git_url, grammar.rev, semaphore)
++        tasks.append((grammar, task))
++
++    for grammar, task in tasks:
++        try:
++            result = await task
++            results[grammar.name] = {
++                "nurl": result,
++                "subpath": grammar.subpath,
++            }
++            completed += 1
++            print(f"[{completed}/{total}] ✓ {grammar.name}", file=sys.stderr)
++        except Exception as e:
++            completed += 1
++            print(f"[{completed}/{total}] ✗ {grammar.name}: {e}", file=sys.stderr)
++            results[grammar.name] = {"error": str(e)}
++
++    return results
++
++
++async def main():
++    parser = argparse.ArgumentParser(
++        description="Generate grammar information for Helix editor"
++    )
++    parser.add_argument(
++        "languages_toml",
++        type=Path,
++        help="path to languages.toml from Helix repository",
++    )
++    parser.add_argument(
++        "-o",
++        "--output",
++        type=Path,
++        default=Path("grammars.json"),
++        help="output JSON file (default: grammars.json)",
++    )
++    parser.add_argument(
++        "-j",
++        "--jobs",
++        type=int,
++        default=os.cpu_count(),
++        help=f"number of parallel nurl instances (default: {os.cpu_count()})",
++    )
++
++    args = parser.parse_args()
++
++    if not args.languages_toml.exists():
++        print(f"Error: {args.languages_toml} not found", file=sys.stderr)
++        sys.exit(1)
++
++    print(f"Parsing {args.languages_toml}...", file=sys.stderr)
++    grammars = parse_languages_toml(args.languages_toml)
++    print(f"Found {len(grammars)} grammars", file=sys.stderr)
++
++    print(f"Fetching grammar information ({args.jobs} parallel jobs)...", file=sys.stderr)
++    results = await fetch_all_grammars(grammars, args.jobs)
++
++    errors = [name for name, data in results.items() if "error" in data]
++    if errors:
++        print(f"\nFailed grammars ({len(errors)}):", file=sys.stderr)
++        for name in errors:
++            print(f"  - {name}: {results[name]['error']}", file=sys.stderr)
++        sys.exit(1)
++
++    with open(args.output, "w") as f:
++        json.dump(results, f, indent=2)
++        f.write('\n')
++
++    print(f"\nResults written to {args.output}", file=sys.stderr)
++
++
++if __name__ == "__main__":
++    asyncio.run(main())
+diff --git a/grammars.nix b/grammars.nix
+index 0fa20eee..2a61e934 100644
+--- a/grammars.nix
++++ b/grammars.nix
+@@ -1,96 +1,118 @@
+ {
+-  stdenv,
+   lib,
+   runCommand,
+-  tree-sitter,
++  removeReferencesTo,
++  pkgs,
++  tree-sitter-grammars,
+   includeGrammarIf ? _: true,
+   grammarOverlays ? [ ],
+-  ...
++  lockedGrammars ? lib.importJSON ./grammars.json,
+ }:
+ let
+-  languagesConfig = builtins.fromTOML (builtins.readFile ./languages.toml);
+-  isGitGrammar =
+-    grammar:
+-    builtins.hasAttr "source" grammar
+-    && builtins.hasAttr "git" grammar.source
+-    && builtins.hasAttr "rev" grammar.source;
+-  isGitHubGrammar = grammar: lib.hasPrefix "https://github.com" grammar.source.git;
+-  toGitHubFetcher =
+-    url:
+-    let
+-      match = builtins.match "https://github\\.com/([^/]*)/([^/]*)/?" url;
+-    in
+-    {
+-      owner = builtins.elemAt match 0;
+-      repo = builtins.elemAt match 1;
++  lockedVersionsOverlay =
++    final: prev:
++    lib.mapAttrs (
++      drvName: grammar:
++      let
++        lockedGrammar = lockedGrammars.${lib.removePrefix "tree-sitter-" drvName};
++      in
++      (prev.${drvName}.override {
++        location = lockedGrammar.subpath;
++      }).overrideAttrs
++        {
++          version = lib.sources.shortRev lockedGrammar.nurl.args.rev;
++          src = (pkgs.${lockedGrammar.nurl.fetcher} lockedGrammar.nurl.args);
++        }
++    ) prev;
++
++  defaultGrammarsOverlay = final: prev: {
++    tree-sitter-agda = prev.tree-sitter-agda.override {
++      excludeBrokenTreeSitterJson = false;
+     };
+-  # If `use-grammars.only` is set, use only those grammars.
+-  # If `use-grammars.except` is set, use all other grammars.
+-  # Otherwise use all grammars.
+-  useGrammar =
+-    grammar:
+-    if languagesConfig ? use-grammars.only then
+-      builtins.elem grammar.name languagesConfig.use-grammars.only
+-    else if languagesConfig ? use-grammars.except then
+-      !(builtins.elem grammar.name languagesConfig.use-grammars.except)
+-    else
+-      true;
+-  grammarsToUse = builtins.filter useGrammar languagesConfig.grammar;
+-  gitGrammars = builtins.filter isGitGrammar grammarsToUse;
+-  buildGrammar =
+-    grammar:
+-    let
+-      gh = toGitHubFetcher grammar.source.git;
+-      sourceGit = builtins.fetchTree {
+-        type = "git";
+-        url = grammar.source.git;
+-        rev = grammar.source.rev;
+-        ref = grammar.source.ref or "HEAD";
+-        shallow = true;
+-      };
+-      sourceGitHub = builtins.fetchTree {
+-        type = "github";
+-        owner = gh.owner;
+-        repo = gh.repo;
+-        inherit (grammar.source) rev;
++    tree-sitter-beancount = prev.tree-sitter-beancount.override {
++      excludeBrokenTreeSitterJson = false;
++    };
++    tree-sitter-git-rebase = prev.tree-sitter-git-rebase.overrideAttrs {
++      dontPatch = true;
++    };
++    tree-sitter-glimmer = prev.tree-sitter-glimmer.override {
++      excludeBrokenTreeSitterJson = false;
++    };
++    tree-sitter-janet-simple = prev.tree-sitter-janet-simple.override {
++      excludeBrokenTreeSitterJson = false;
++    };
++    tree-sitter-qmljs = prev.tree-sitter-qmljs.overrideAttrs {
++      dontCheckForBrokenSymlinks = true;
++    };
++    tree-sitter-sql = prev.tree-sitter-sql.override {
++      generate = false;
++    };
++    tree-sitter-strace = prev.tree-sitter-strace.override {
++      excludeBrokenTreeSitterJson = false;
++    };
++    tree-sitter-tact = prev.tree-sitter-tact.override {
++      excludeBrokenTreeSitterJson = false;
++    };
++    tree-sitter-vue = prev.tree-sitter-vue.override {
++      excludeBrokenTreeSitterJson = false;
++    };
++    tree-sitter-wit = prev.tree-sitter-wit.override {
++      excludeBrokenTreeSitterJson = false;
++    };
++    tree-sitter-yuck = prev.tree-sitter-yuck.override {
++      excludeBrokenTreeSitterJson = false;
++    };
++    tree-sitter-haskell = prev.tree-sitter-haskell.overrideAttrs (oldAttrs: {
++      # Avoid GCC 16 heap corruption in the pinned Haskell scanner.
++      # https://github.com/NixOS/nixpkgs/issues/569011
++      # Remove once both Helix and Steelix include the grammar update:
++      # https://github.com/helix-editor/helix/pull/16331
++      env = oldAttrs.env // {
++        NIX_CFLAGS_COMPILE = (oldAttrs.env.NIX_CFLAGS_COMPILE or "") + " -fno-strict-aliasing";
+       };
+-      source = if isGitHubGrammar grammar then sourceGitHub else sourceGit;
+-      # `buildGrammar` errors if the version doesn't match `tree-sitter.json`
+-      treeSitterJSON = "${source}/${grammar.source.subpath or "."}/tree-sitter.json";
+-      srcVersion =
+-        if builtins.pathExists treeSitterJSON then
+-          (lib.importJSON treeSitterJSON).metadata.version or "0"
+-        else
+-          "0";
+-    in
+-    # see https://github.com/NixOS/nixpkgs/blob/79a616fd724cfc5c3ea28d5ca6d1355d196b07e9/pkgs/by-name/tr/tree-sitter/grammars/build-grammar.nix
+-    tree-sitter.passthru.buildGrammar {
+-      language = grammar.name;
+-      version = "${srcVersion}+${source.shortRev}";
+-      src = source;
+-      location = grammar.source.subpath or null;
++    });
++    tree-sitter-perl = prev.tree-sitter-perl.overrideAttrs {
++      # Avoid a collision with glibc 2.44's bsearch macro.
++      # Remove once the pinned Perl grammar includes:
++      # https://github.com/tree-sitter-perl/tree-sitter-perl/pull/220
++      postPatch = ''
++        rm src/bsearch.c
++        substituteInPlace src/tsp_unicode.h \
++          --replace-fail '#include "bsearch.c"' ""
++      '';
+     };
+-  grammarsToBuild = builtins.filter includeGrammarIf gitGrammars;
+-  builtGrammars = builtins.map (grammar: {
+-    inherit (grammar) name;
+-    value = buildGrammar grammar;
+-  }) grammarsToBuild;
+-  extensibleGrammars = lib.makeExtensible (self: builtins.listToAttrs builtGrammars);
+-  overlaidGrammars = lib.pipe extensibleGrammars (
+-    builtins.map (overlay: grammar: grammar.extend overlay) grammarOverlays
+-  );
+-  linkedGrammars = lib.filterAttrs (n: v: lib.isDerivation v) overlaidGrammars;
+-  sharedLibExtension = stdenv.hostPlatform.extensions.sharedLibrary;
+-  grammarLinks = lib.mapAttrsToList (
+-    name: artifact:
+-    "cp ${artifact}/${artifact.passthru.SHARED_LIB or "parser"} $out/${name}${sharedLibExtension}"
+-  ) linkedGrammars;
++  };
++
++  # Same as nixpkgs' helix, plus `includeGrammarIf` (matched on helix's grammar name)
++  helixTreeSitterGrammars =
++    lib.filterAttrs
++      (
++        drvName: grammar:
++        lib.hasAttr (lib.removePrefix "tree-sitter-" drvName) lockedGrammars
++        && includeGrammarIf { name = grammar.language; }
++      )
++      (
++        tree-sitter-grammars.overrideScope (
++          lib.composeManyExtensions (
++            [
++              lockedVersionsOverlay
++              defaultGrammarsOverlay
++            ]
++            ++ grammarOverlays
++          )
++        )
++      );
+ in
+ runCommand "helix-grammars"
+   {
+-    passthru.names = builtins.attrNames linkedGrammars;
++    passthru = {
++      tree-sitter-grammars = helixTreeSitterGrammars;
++      names = lib.mapAttrsToList (_: grammar: grammar.language) helixTreeSitterGrammars;
++    };
+   }
+-  ''
+-    mkdir -p $out
+-    ${builtins.concatStringsSep "\n" grammarLinks}
+-  ''
++  (
++    lib.concatMapAttrsStringSep "\n" (_: grammar: ''
++      install -D ${grammar}/parser $out/${grammar.language}.so
++      ${lib.getExe removeReferencesTo} -t ${grammar} $out/${grammar.language}.so
++    '') helixTreeSitterGrammars
++  )

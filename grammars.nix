@@ -1,96 +1,108 @@
 {
-  stdenv,
   lib,
   runCommand,
-  tree-sitter,
+  removeReferencesTo,
+  pkgs,
+  tree-sitter-grammars,
   includeGrammarIf ? _: true,
   grammarOverlays ? [ ],
-  ...
+  lockedGrammars ? lib.importJSON ./grammars.json,
 }:
 let
-  languagesConfig = builtins.fromTOML (builtins.readFile ./languages.toml);
-  isGitGrammar =
-    grammar:
-    builtins.hasAttr "source" grammar
-    && builtins.hasAttr "git" grammar.source
-    && builtins.hasAttr "rev" grammar.source;
-  isGitHubGrammar = grammar: lib.hasPrefix "https://github.com" grammar.source.git;
-  toGitHubFetcher =
-    url:
-    let
-      match = builtins.match "https://github\\.com/([^/]*)/([^/]*)/?" url;
-    in
-    {
-      owner = builtins.elemAt match 0;
-      repo = builtins.elemAt match 1;
+  lockedVersionsOverlay =
+    final: prev:
+    lib.mapAttrs (
+      drvName: grammar:
+      let
+        lockedGrammar = lockedGrammars.${lib.removePrefix "tree-sitter-" drvName};
+      in
+      (prev.${drvName}.override {
+        location = lockedGrammar.subpath;
+      }).overrideAttrs
+        {
+          version = lib.sources.shortRev lockedGrammar.nurl.args.rev;
+          src = (pkgs.${lockedGrammar.nurl.fetcher} lockedGrammar.nurl.args);
+        }
+    ) prev;
+
+  defaultGrammarsOverlay = final: prev: {
+    tree-sitter-agda = prev.tree-sitter-agda.override {
+      excludeBrokenTreeSitterJson = false;
     };
-  # If `use-grammars.only` is set, use only those grammars.
-  # If `use-grammars.except` is set, use all other grammars.
-  # Otherwise use all grammars.
-  useGrammar =
-    grammar:
-    if languagesConfig ? use-grammars.only then
-      builtins.elem grammar.name languagesConfig.use-grammars.only
-    else if languagesConfig ? use-grammars.except then
-      !(builtins.elem grammar.name languagesConfig.use-grammars.except)
-    else
-      true;
-  grammarsToUse = builtins.filter useGrammar languagesConfig.grammar;
-  gitGrammars = builtins.filter isGitGrammar grammarsToUse;
-  buildGrammar =
-    grammar:
-    let
-      gh = toGitHubFetcher grammar.source.git;
-      sourceGit = builtins.fetchTree {
-        type = "git";
-        url = grammar.source.git;
-        rev = grammar.source.rev;
-        ref = grammar.source.ref or "HEAD";
-        shallow = true;
-      };
-      sourceGitHub = builtins.fetchTree {
-        type = "github";
-        owner = gh.owner;
-        repo = gh.repo;
-        inherit (grammar.source) rev;
-      };
-      source = if isGitHubGrammar grammar then sourceGitHub else sourceGit;
-      # `buildGrammar` errors if the version doesn't match `tree-sitter.json`
-      treeSitterJSON = "${source}/${grammar.source.subpath or "."}/tree-sitter.json";
-      srcVersion =
-        if builtins.pathExists treeSitterJSON then
-          (lib.importJSON treeSitterJSON).metadata.version or "0"
-        else
-          "0";
-    in
-    # see https://github.com/NixOS/nixpkgs/blob/79a616fd724cfc5c3ea28d5ca6d1355d196b07e9/pkgs/by-name/tr/tree-sitter/grammars/build-grammar.nix
-    tree-sitter.passthru.buildGrammar {
-      language = grammar.name;
-      version = "${srcVersion}+${source.shortRev}";
-      src = source;
-      location = grammar.source.subpath or null;
+    tree-sitter-beancount = prev.tree-sitter-beancount.override {
+      excludeBrokenTreeSitterJson = false;
     };
-  grammarsToBuild = builtins.filter includeGrammarIf gitGrammars;
-  builtGrammars = builtins.map (grammar: {
-    inherit (grammar) name;
-    value = buildGrammar grammar;
-  }) grammarsToBuild;
-  extensibleGrammars = lib.makeExtensible (self: builtins.listToAttrs builtGrammars);
-  overlaidGrammars = lib.pipe extensibleGrammars (
-    builtins.map (overlay: grammar: grammar.extend overlay) grammarOverlays
-  );
-  linkedGrammars = lib.filterAttrs (n: v: lib.isDerivation v) overlaidGrammars;
-  sharedLibExtension = stdenv.hostPlatform.extensions.sharedLibrary;
-  grammarLinks = lib.mapAttrsToList (
-    name: artifact:
-    "cp ${artifact}/${artifact.passthru.SHARED_LIB or "parser"} $out/${name}${sharedLibExtension}"
-  ) linkedGrammars;
+    tree-sitter-git-rebase = prev.tree-sitter-git-rebase.overrideAttrs {
+      dontPatch = true;
+    };
+    tree-sitter-glimmer = prev.tree-sitter-glimmer.override {
+      excludeBrokenTreeSitterJson = false;
+    };
+    tree-sitter-janet-simple = prev.tree-sitter-janet-simple.override {
+      excludeBrokenTreeSitterJson = false;
+    };
+    tree-sitter-qmljs = prev.tree-sitter-qmljs.overrideAttrs {
+      dontCheckForBrokenSymlinks = true;
+    };
+    tree-sitter-sql = prev.tree-sitter-sql.override {
+      generate = false;
+    };
+    tree-sitter-strace = prev.tree-sitter-strace.override {
+      excludeBrokenTreeSitterJson = false;
+    };
+    tree-sitter-tact = prev.tree-sitter-tact.override {
+      excludeBrokenTreeSitterJson = false;
+    };
+    tree-sitter-vue = prev.tree-sitter-vue.override {
+      excludeBrokenTreeSitterJson = false;
+    };
+    tree-sitter-wit = prev.tree-sitter-wit.override {
+      excludeBrokenTreeSitterJson = false;
+    };
+    tree-sitter-yuck = prev.tree-sitter-yuck.override {
+      excludeBrokenTreeSitterJson = false;
+    };
+    tree-sitter-haskell = prev.tree-sitter-haskell.overrideAttrs (oldAttrs: {
+      # Avoid GCC 16 heap corruption in the pinned Haskell scanner.
+      # https://github.com/NixOS/nixpkgs/issues/569011
+      # Remove once both Helix and Steelix include the grammar update:
+      # https://github.com/helix-editor/helix/pull/16331
+      env = oldAttrs.env // {
+        NIX_CFLAGS_COMPILE = (oldAttrs.env.NIX_CFLAGS_COMPILE or "") + " -fno-strict-aliasing";
+      };
+    });
+  };
+
+  # Same as nixpkgs' helix, plus `includeGrammarIf` (matched on helix's grammar name)
+  helixTreeSitterGrammars =
+    lib.filterAttrs
+      (
+        drvName: grammar:
+        lib.hasAttr (lib.removePrefix "tree-sitter-" drvName) lockedGrammars
+        && includeGrammarIf { name = grammar.language; }
+      )
+      (
+        tree-sitter-grammars.overrideScope (
+          lib.composeManyExtensions (
+            [
+              lockedVersionsOverlay
+              defaultGrammarsOverlay
+            ]
+            ++ grammarOverlays
+          )
+        )
+      );
 in
 runCommand "helix-grammars"
   {
-    passthru.names = builtins.attrNames linkedGrammars;
+    passthru = {
+      tree-sitter-grammars = helixTreeSitterGrammars;
+      names = lib.mapAttrsToList (_: grammar: grammar.language) helixTreeSitterGrammars;
+    };
   }
-  ''
-    mkdir -p $out
-    ${builtins.concatStringsSep "\n" grammarLinks}
-  ''
+  (
+    lib.concatMapAttrsStringSep "\n" (_: grammar: ''
+      install -D ${grammar}/parser $out/${grammar.language}.so
+      ${lib.getExe removeReferencesTo} -t ${grammar} $out/${grammar.language}.so
+    '') helixTreeSitterGrammars
+  )
